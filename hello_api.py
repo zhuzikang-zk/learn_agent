@@ -1,4 +1,4 @@
-# hello_api.py v5 —— 加入「同义词扩展」的检索（修 v4 综合题漏召回）
+# hello_api.py v6.1 —— LLM 语义归一化：把口语问题对齐成"材料里的词"，再检索
 from openai import OpenAI
 from mykey import API_KEY
 
@@ -12,36 +12,44 @@ chunks = [c.strip() for c in material.split("\n") if c.strip()]
 # 3) 建立连接
 client = OpenAI(api_key=API_KEY, base_url="https://api.deepseek.com")
 
-# 4) 新增：同义词/口语说法 -> 材料里可能出现的词
-SYNONYMS = {
-    "几点": "时间",
-    "什么时候": "时间",
-    "啥时候": "时间",
-    "何时": "时间",
-    "在哪": "地点",
-    "哪里": "地点",
-    "哪儿": "地点",
-    "能带": "携带",
-    "可以带": "携带",
-    "带多少": "最多 携带",
-    "几本": "本 最多",
-}
+def call_llm(prompt, temperature=0):
+    resp = client.chat.completions.create(
+        model="deepseek-chat",
+        messages=[{"role": "user", "content": prompt}],
+        temperature=temperature,
+    )
+    return resp.choices[0].message.content.strip()
 
-def expand(question):
-    extra = []
-    for key, word in SYNONYMS.items():
-        if key in question:
-            extra.append(word)
-    return question + " " + " ".join(extra)
+# 4) 新增：让大模型做语义归一化（问题 -> 材料里会出现的检索词）
+def normalize_keywords(question):
+    numbered = "\n".join(f"{i+1}. {c}" for i, c in enumerate(chunks))
+    prompt = f"""下面是一个活动的材料片段。
+请把用户的问题改写成用于检索这些片段的关键词：
+- 输出 2-5 个关键词，用空格分隔
+- 尽量覆盖问题里的每个要点
+- 尽量用材料里出现过的原词，不要编造材料没有的词
+- 不要编号、不要解释
+- 如果问题和材料无关，只输出：无
 
-def clean(text):
-    # 去标点/空白，减少噪音（保留中文、字母、数字）
-    return "".join(ch for ch in text if ch.isalnum())
+【材料片段】
+{numbered}
 
-# 5) 打分：先同义扩展，再去标点，按字重合
-def score(question, chunk):
-    q = set(clean(expand(question)))
-    return sum(1 for ch in q if ch in chunk)
+【用户问题】
+{question}"""
+    text = call_llm(prompt)
+    if text.strip() in ("无", "无。"):
+        return []
+    text = text.replace("，", " ").replace(",", " ").replace("、", " ")
+    for prefix in ("关键词：", "关键词:", "检索词：", "检索词:"):
+        if text.startswith(prefix):
+            text = text[len(prefix):]
+    return [w for w in text.split() if w]
+
+# 5) 打分：归一化后的关键词，出现在哪块里就得分
+def score(keywords, chunk):
+    return sum(1 for k in keywords if k in chunk)
+def score_chars(question, chunk):
+    return sum(1 for ch in set(question) if ch.isalnum() and ch in chunk)
 
 while True:
     question = input("请输入你的问题（输入 q 退出）：")
@@ -49,7 +57,13 @@ while True:
         print("再见！")
         break
 
-    ranked = sorted(chunks, key=lambda c: score(question, c), reverse=True)
+    keywords = normalize_keywords(question)
+    print("【语义归一化关键词】", keywords)
+
+    if keywords:
+        ranked = sorted(chunks, key=lambda c: score(keywords, c), reverse=True)
+    else:
+        ranked = sorted(chunks, key=lambda c: score_chars(question, c), reverse=True)
     top_chunks = ranked[:4]
     context = "\n".join(top_chunks)
 
