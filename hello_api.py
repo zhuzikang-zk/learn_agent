@@ -60,7 +60,7 @@ while True:
     keywords = normalize_keywords(question)
     print("【语义归一化关键词】", keywords)
 
-    if keywords:
+    if keywords and any(score(keywords, c) > 0 for c in chunks):
         ranked = sorted(chunks, key=lambda c: score(keywords, c), reverse=True)
     else:
         ranked = sorted(chunks, key=lambda c: score_chars(question, c), reverse=True)
